@@ -8,7 +8,7 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
 <style>@media print{.ract{display:none;}}</style>
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
 
@@ -156,7 +156,9 @@
         <div class="g2">
           <div class="card">
             <div class="ct2">Ingresos últimos 7 días</div>
-            <canvas id="ch-ing" height="140"></canvas>
+            <div style="position:relative;height:140px;width:100%">
+              <canvas id="ch-ing"></canvas>
+            </div>
           </div>
           <div class="card">
             <div class="ct2">Actividad reciente</div>
@@ -207,13 +209,15 @@
             </div>
             <div id="ecas-sec" style="display:none">
               <div class="fg">
-                <label class="fl">Casillero de casco <span style="color:var(--red)">*</span></label>
+                <label class="fl">Casilleros de casco <span style="color:var(--red)">*</span> <span style="font-weight:400;font-size:.75rem;color:var(--txt2)">(selecciona uno o varios)</span></label>
                 <div class="casg" id="ecas-grid"></div>
-                <input type="hidden" id="ecas-id">
-                <div style="margin-top:5px;font-size:.72rem;color:var(--txt2)">
-                  <span style="color:var(--green)">■</span> Libre &nbsp;
-                  <span style="color:var(--txt3)">■</span> Ocupado &nbsp;
-                  <span style="color:var(--blue)">■</span> Seleccionado
+                <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center">
+                  <div style="font-size:.72rem;color:var(--txt2)">
+                    <span style="color:var(--green)">■</span> Libre &nbsp;
+                    <span style="color:var(--red)">■</span> Ocupado &nbsp;
+                    <span style="color:var(--blue)">■</span> Seleccionado
+                  </div>
+                  <span id="ecas-count" style="font-size:.78rem;font-weight:600;color:var(--blue)">Ninguno seleccionado</span>
                 </div>
               </div>
             </div>
@@ -404,7 +408,7 @@
         </div>
         <div class="g4" style="margin-bottom:14px" id="rep-stats"></div>
         <div class="g2" style="margin-bottom:14px">
-          <div class="card"><div class="ct2">Ingresos por período</div><canvas id="ch-rep" height="160"></canvas></div>
+          <div class="card"><div class="ct2">Ingresos por período</div><div style="position:relative;height:160px;width:100%"><canvas id="ch-rep"></canvas></div></div>
           <div class="card"><div class="ct2">Por modalidad</div><div id="rep-modal"></div></div>
         </div>
         <div class="card">
@@ -678,6 +682,6 @@
   </div>
 </div>
 
-<script src="script.js"></script>
+<script src="script.js?v=4"></script>
 </body>
 </html>

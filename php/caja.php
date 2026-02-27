@@ -26,6 +26,16 @@ if ((int)$colCheck->fetch_assoc()['cnt'] === 0) {
     $db->query("ALTER TABLE vehiculos ADD COLUMN caja_id INT NULL");
 }
 
+// ---- Agregar turno_dia a cajas si no existe ----
+$colCheck2 = $db->query("SELECT COUNT(*) cnt FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cajas' AND COLUMN_NAME='turno_dia'");
+if ((int)$colCheck2->fetch_assoc()['cnt'] === 0) {
+    $db->query("ALTER TABLE cajas ADD COLUMN turno_dia INT DEFAULT 1");
+}
+
+// ---- Limpieza automática de cajas > 7 días (~10% de peticiones) ----
+if (rand(1, 10) === 1) purgeCajas($db);
+
 // ---- Helpers ----
 function getCajaActual($db) {
     $r = $db->query("SELECT c.*, u.nombre AS operador_nombre
@@ -38,7 +48,11 @@ function abrirNuevaCaja($db, $uid) {
     $r = $db->query("SELECT nombre FROM usuarios WHERE id=$uid");
     $nom = $r ? ($r->fetch_assoc()['nombre'] ?? '') : '';
     $nom = $db->real_escape_string($nom);
-    $db->query("INSERT INTO cajas (operador_id, operador_nombre, hora_apertura, estado) VALUES ($uid, '$nom', NOW(), 'abierta')");
+    // Calcular número de turno del día actual (reinicia en 1 cada día)
+    $hoy = date('Y-m-d');
+    $rc = $db->query("SELECT COUNT(*) n FROM cajas WHERE DATE(hora_apertura)='$hoy'");
+    $turno = (int)$rc->fetch_assoc()['n'] + 1;
+    $db->query("INSERT INTO cajas (operador_id, operador_nombre, hora_apertura, turno_dia, estado) VALUES ($uid, '$nom', NOW(), $turno, 'abierta')");
     return $db->insert_id;
 }
 
@@ -145,11 +159,13 @@ case 'cerrar':
     ]);
     break;
 
-// ---- HISTORIAL DE CAJAS CERRADAS ----
+// ---- HISTORIAL DE CAJAS CERRADAS (últimos 7 días) ----
 case 'historial':
     $r = $db->query("SELECT c.*, u.nombre AS operador_nombre
         FROM cajas c LEFT JOIN usuarios u ON c.operador_id=u.id
-        WHERE c.estado='cerrada' ORDER BY c.hora_cierre DESC LIMIT 50");
+        WHERE c.estado='cerrada'
+          AND c.hora_cierre >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+        ORDER BY c.hora_cierre DESC");
     $list = [];
     while ($row = $r->fetch_assoc()) $list[] = $row;
     echo json_encode(['ok'=>true,'cajas'=>$list]);

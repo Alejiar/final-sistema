@@ -149,35 +149,57 @@ async function onPlaca(el){
   }
   const tipo=isNaN(parseInt(v.slice(-1)))?'moto':'carro';
   pill.className=`tpill t${tipo==='carro'?'c':'m'}`;
-  pill.textContent=tipo==='carro'?'Carro detectado':'Moto detectada — Asignar casillero requerido';
+  pill.textContent=tipo==='carro'?'Carro detectado':'Moto detectada — Casillero(s) de casco (opcional)';
   if(tipo==='moto'){$('ecas-sec').style.display='block';loadCasilleros();}
   else{$('ecas-sec').style.display='none';$('ecas-id').value='';}
 }
 
+let selCasilleros=[];
+
 async function loadCasilleros(){
+  selCasilleros=[];
+  actualizarContadorCas();
   const res=await get('vehiculos.php','casilleros');
   if(!res.ok)return;
-  const sel=$('ecas-id').value;
   $('ecas-grid').innerHTML=res.casilleros.map(c=>{
-    const cls=c.id==sel?'cai cas':'cai '+(c.ocupado?'cao':'cal');
-    return `<div class="${cls}" onclick="selCas(${c.id},${c.ocupado})">${c.numero}</div>`;
+    const ocp=c.ocupado==1;
+    const cls='cai '+(ocp?'cao':'cal');
+    return `<div class="${cls}" data-cid="${c.id}" onclick="selCas(${c.id},${ocp?1:0})">${c.numero}</div>`;
   }).join('');
 }
-function selCas(id,ocp){if(ocp)return;$('ecas-id').value=id;loadCasilleros()}
+
+function selCas(id,ocp){
+  if(ocp==1)return;
+  const idx=selCasilleros.indexOf(id);
+  if(idx>=0) selCasilleros.splice(idx,1);   // deseleccionar
+  else selCasilleros.push(id);              // seleccionar
+  document.querySelectorAll('#ecas-grid .cai').forEach(el=>{
+    const cid=parseInt(el.dataset.cid);
+    if(selCasilleros.includes(cid)) el.className='cai cas';
+    else if(!el.classList.contains('cao')) el.className='cai cal';
+  });
+  actualizarContadorCas();
+}
+
+function actualizarContadorCas(){
+  const n=selCasilleros.length;
+  $('ecas-count').textContent=n===0?'Ninguno seleccionado':
+    n===1?'1 casillero seleccionado':`${n} casilleros seleccionados`;
+}
 
 async function doEntrada(){
   const placa=$('ep').value.toUpperCase();
-  const cas=$('ecas-id').value||null;
   const modal=$('emod').value;
+  const tipo=isNaN(parseInt(placa.slice(-1)))?'moto':'carro';
   if(placa.length!==6){alerta('ea','La placa debe tener 6 caracteres');return}
-  const res=await api('vehiculos.php','entrada',{placa,casillero_id:cas?parseInt(cas):null,modalidad:modal});
+  const res=await api('vehiculos.php','entrada',{placa,casilleros_ids:selCasilleros,modalidad:modal});
   if(res.error){alerta('ea',res.error);return}
   if(res.es_mensualidad){alerta('ea',`⚠️ ${res.alert_mens}`,'warning')}
   else{alerta('ea',`Vehículo ${placa} registrado`,'success')}
   showReciboEnt(res);
   loadActivos();$('ec-act')&&($('ec-act').textContent=(parseInt($('ec-act').textContent||0)+(res.tipo==='carro'?1:0)));
   $('ep').value='';$('etpill').className='tpill tn';$('etpill').textContent='Ingrese la placa';
-  $('ecas-sec').style.display='none';$('ecas-id').value='';
+  $('ecas-sec').style.display='none';selCasilleros=[];actualizarContadorCas();
 }
 
 // ============================================================
@@ -197,9 +219,15 @@ async function doBuscar(){
       <span class="chip" style="font-size:.95rem">${v.placa}</span>
       <span class="badge ${v.tipo==='carro'?'bc':'bm'}" style="margin-left:6px">${v.tipo}</span>
       <span class="badge bgr" style="margin-left:4px">${modMap[v.modalidad]||v.modalidad}</span>
-      ${v.cas_num?`<span class="badge byl" style="margin-left:4px">Casillero #${v.cas_num}</span>`:''}
       ${v.es_mensualidad?'<span class="badge bgn" style="margin-left:4px">Mensualidad</span>':''}
     </div>
+    ${(v.casilleros_nums&&v.casilleros_nums.length>0)?`<div style="background:var(--yel-l);border:2px solid var(--yel-b);border-radius:10px;padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;gap:10px">
+      <div style="font-size:1.6rem;line-height:1">&#x1FA96;</div>
+      <div>
+        <div style="font-weight:800;color:var(--yel);font-size:.78rem;text-transform:uppercase;letter-spacing:.4px">Recordar casco${v.casilleros_nums.length>1?'s':''}</div>
+        <div style="font-weight:800;font-size:1.1rem;color:var(--txt)">${v.casilleros_nums.length>1?'Casilleros':'Casillero'}: ${v.casilleros_nums.map(n=>'<strong>#'+n+'</strong>').join(', ')}</div>
+      </div>
+    </div>`:''}
     <div style="font-size:.8rem;color:var(--txt2)">Entrada: ${fft(v.hora_entrada)}</div>
     <div style="font-size:1.6rem;font-weight:800;color:var(--blue);margin:6px 0">${fmin(res.minutos)}</div>
     ${v.es_mensualidad?`<div class="al ai">Vehículo de mensualidad — sin cobro por hora</div>`:`
@@ -292,7 +320,7 @@ function renderAct(d){
     <td><span class="badge bgr">${v.modalidad}</span></td>
     <td style="font-size:.8rem">${new Date(v.hora_entrada).toLocaleTimeString('es-CO')}</td>
     <td class="td-tiempo" style="color:var(--blue);font-weight:700">${fmin(v.minutos)}</td>
-    <td>${v.cas_num?`#${v.cas_num}`:'-'}</td>
+    <td>${(v.casilleros_nums&&v.casilleros_nums.length>0)?v.casilleros_nums.map(n=>'#'+n).join(', '):'-'}</td>
     <td><span class="badge bgn">Activo</span></td>
     <td style="display:flex;gap:5px">
       <button class="btn bs bsm" onclick="verReciboAct('${v.placa}')">
@@ -751,8 +779,9 @@ function buildRecibo(datos,tipo){
     h+=`<div class="rrow"><b>Placa: ${datos.placa}</b></div>`;
     h+=`<div class="rrow"><b>Tipo: ${(datos.tipo||'').toUpperCase()}</b></div>`;
     h+=`<div class="rrow"><b>Modalidad: ${datos.modalidad||'dia'}</b></div>`;
-    if(datos.casillero_id||datos.casillero)
-      h+=`<div class="rrow"><b>Casillero: #${datos.casillero_id||datos.casillero}</b></div>`;
+    const cnEnt=datos.casilleros_nums&&datos.casilleros_nums.length>0?datos.casilleros_nums:(datos.casillero?[datos.casillero]:(datos.cas_num?[datos.cas_num]:[]));
+    if(cnEnt.length>0)
+      h+=`<div class="rrow"><b>Casillero${cnEnt.length>1?'s':''}: ${cnEnt.map(n=>'#'+n).join(', ')}</b></div>`;
     h+=`<div class="rrow"><b>Entrada: ${new Date(datos.hora_entrada).toLocaleString('es-CO')}</b></div>`;
     if(datos.tarifa_hora)
       h+=`<div class="rrow"><b>Tarifa/hora: ${fmt(datos.tarifa_hora)}</b></div>`;
@@ -774,6 +803,9 @@ function buildRecibo(datos,tipo){
     h+=`<div class="rrow"><b>Placa: ${datos.placa}</b></div>`;
     h+=`<div class="rrow"><b>Tipo: ${(datos.tipo||'').toUpperCase()}</b></div>`;
     h+=`<div class="rrow"><b>Modalidad: ${datos.modalidad||''}</b></div>`;
+    const cnSal=datos.casilleros_nums&&datos.casilleros_nums.length>0?datos.casilleros_nums:(datos.casillero?[datos.casillero]:(datos.cas_num?[datos.cas_num]:[]));
+    if(cnSal.length>0)
+      h+=`<div class="rrow"><b>Casillero${cnSal.length>1?'s':''}: ${cnSal.map(n=>'#'+n).join(', ')}</b></div>`;
     h+=`<div class="rrow"><b>Entrada: ${new Date(datos.hora_entrada).toLocaleString('es-CO')}</b></div>`;
     h+=`<div class="rrow"><b>Salida: ${new Date(datos.hora_salida).toLocaleString('es-CO')}</b></div>`;
     h+=`<div class="rrow"><b>Tiempo: ${fmin(datos.minutos||0)}</b></div>`;

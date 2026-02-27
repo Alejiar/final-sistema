@@ -1,11 +1,14 @@
 <?php
+ini_set('display_errors', 0);
+error_reporting(E_ALL);
+date_default_timezone_set('America/Bogota');
 // ============================================================
 // PARKSYSTEM v2 - Configuración y helpers
 // ============================================================
 define('DB_HOST', 'localhost');
 define('DB_USER', 'root');
 define('DB_PASS', '');
-define('DB_NAME', 'parksystem');
+define('DB_NAME', 'paksystem');
 
 function getDB() {
     static $c = null;
@@ -82,12 +85,48 @@ function ensureTarifas($db) {
 
     foreach ($defaults as [$tipo, $mod, $ph, $pf, $pm]) {
         // ON DUPLICATE KEY UPDATE asegura que existan todas las tarifas con valores correctos
-        $st = $db->prepare("INSERT INTO tarifas (tipo_vehiculo, modalidad, precio_hora, precio_fraccion, precio_mensualidad) 
-                            VALUES (?,?,?,?,?)
-                            ON DUPLICATE KEY UPDATE precio_hora=VALUES(precio_hora), precio_fraccion=VALUES(precio_fraccion), precio_mensualidad=VALUES(precio_mensualidad)");
+        $st = $db->prepare("INSERT IGNORE INTO tarifas (tipo_vehiculo, modalidad, precio_hora, precio_fraccion, precio_mensualidad)
+                            VALUES (?,?,?,?,?)");
         $st->bind_param("ssiii", $tipo, $mod, $ph, $pf, $pm);
         $st->execute();
     }
+}
+
+/**
+ * Elimina registros de historial (estado='finalizado') con más de 7 días de antigüedad.
+ * Se ejecuta automáticamente con baja probabilidad para no afectar el rendimiento.
+ */
+function purgeHistorial($db) {
+    $db->query("DELETE FROM vehiculos WHERE estado='finalizado' AND hora_salida < DATE_SUB(NOW(), INTERVAL 7 DAY)");
+}
+
+/**
+ * Elimina turnos de caja cerrados con más de 7 días de antigüedad.
+ * Se ejecuta automáticamente con baja probabilidad para no afectar el rendimiento.
+ */
+function purgeCajas($db) {
+    $db->query("DELETE FROM cajas WHERE estado='cerrada' AND hora_cierre < DATE_SUB(NOW(), INTERVAL 7 DAY)");
+}
+
+/**
+ * Elimina registros de pagos de mensualidad con más de 2 meses de antigüedad.
+ * Se ejecuta automáticamente con baja probabilidad para no afectar el rendimiento.
+ */
+function purgePagos($db) {
+    $db->query("DELETE FROM pagos_mensualidad WHERE fecha_pago < DATE_SUB(NOW(), INTERVAL 2 MONTH)");
+}
+
+/**
+ * Actualiza el estado de las mensualidades según su fecha de vencimiento.
+ * - activo  → pendiente : cuando la fecha de vencimiento llega o pasa
+ * - pendiente → vencido : cuando llevan más de 5 días vencidas sin renovar
+ * Se llama desde cualquier PHP que necesite estados actualizados.
+ */
+function actualizarMensualidades($db) {
+    $db->query("UPDATE mensualidades SET estado='pendiente'
+                WHERE fecha_vencimiento <= CURDATE() AND estado='activo'");
+    $db->query("UPDATE mensualidades SET estado='vencido'
+                WHERE fecha_vencimiento < DATE_SUB(CURDATE(), INTERVAL 5 DAY) AND estado='pendiente'");
 }
 
 /**

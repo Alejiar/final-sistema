@@ -4,13 +4,29 @@ auth();
 $i = inp(); $a = $_GET['action'] ?? $i['action'] ?? '';
 $db = getDB();
 
+// Limpieza automática: elimina historial > 7 días (corre ~10% de las peticiones)
+if (rand(1, 10) === 1) purgeHistorial($db);
+
+// ---- Agregar casilleros_extra si no existe ----
+$chkCasExt = $db->query("SELECT COUNT(*) cnt FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='vehiculos' AND COLUMN_NAME='casilleros_extra'");
+if ((int)$chkCasExt->fetch_assoc()['cnt'] === 0) {
+    $db->query("ALTER TABLE vehiculos ADD COLUMN casilleros_extra TEXT NULL");
+}
+
 switch($a) {
 
 // ---- ENTRADA ----
 case 'entrada':
-    $placa = strtoupper(trim($i['placa'] ?? ''));
-    $cas   = $i['casillero_id'] ?? null;
-    $modal = $i['modalidad'] ?? 'dia';
+    $placa    = strtoupper(trim($i['placa'] ?? ''));
+    $modal    = $i['modalidad'] ?? 'dia';
+
+    // Soporte multi-casillero: recibe array casilleros_ids o casillero_id simple
+    $casIds   = $i['casilleros_ids'] ?? [];
+    if (!is_array($casIds)) $casIds = $casIds ? [(int)$casIds] : [];
+    $casIds   = array_values(array_unique(array_filter(array_map('intval', $casIds))));
+    $cas      = !empty($casIds) ? $casIds[0] : null;           // primario (FK)
+    $casExtra = count($casIds) > 1 ? json_encode(array_slice($casIds, 1)) : null;
 
     if (strlen($placa) !== 6) { echo json_encode(['error'=>'Placa debe tener 6 caracteres']); break; }
 
@@ -20,6 +36,9 @@ case 'entrada':
     $st = $db->prepare("SELECT id FROM vehiculos WHERE placa=? AND estado='activo'");
     $st->bind_param("s",$placa); $st->execute();
     if ($st->get_result()->num_rows > 0) { echo json_encode(['error'=>"$placa ya está en el parqueadero"]); break; }
+
+    // Asegurar estados actualizados antes de verificar mensualidad
+    actualizarMensualidades($db);
 
     // ¿Mensualidad?
     $st = $db->prepare("SELECT * FROM mensualidades WHERE placa=? AND estado IN ('activo','pendiente') ORDER BY fecha_vencimiento DESC LIMIT 1");
@@ -51,19 +70,42 @@ case 'entrada':
     $esM    = $mens ? 1 : 0;
     $mId    = $mens ? $mens['id'] : null;
 
-    $st = $db->prepare("INSERT INTO vehiculos (placa,tipo,modalidad,casillero_id,hora_entrada,tarifa_hora,tarifa_fraccion,operador_entrada_id,estado,es_mensualidad,mensualidad_id) VALUES (?,?,?,?,?,?,?,?,'activo',?,?)");
-    $st->bind_param("sssisddisi",$placa,$tipo,$modal,$cas,$hora,$th,$tf,$uid,$esM,$mId);
+    $st = $db->prepare("INSERT INTO vehiculos (placa,tipo,modalidad,casillero_id,casilleros_extra,hora_entrada,tarifa_hora,tarifa_fraccion,operador_entrada_id,estado,es_mensualidad,mensualidad_id) VALUES (?,?,?,?,?,?,?,?,?,'activo',?,?)");
+    $st->bind_param("sssissddisi",$placa,$tipo,$modal,$cas,$casExtra,$hora,$th,$tf,$uid,$esM,$mId);
     $st->execute();
     $vid = $db->insert_id;
     // El código de barras contiene la placa para que el lector llene directamente el campo
     $codigo = $placa;
     $db->query("UPDATE vehiculos SET codigo_barras='$codigo' WHERE id=$vid");
 
+    // Marcar todos los casilleros seleccionados como ocupados
     if ($cas) $db->query("UPDATE casilleros SET ocupado=1 WHERE id=$cas");
+    if ($casExtra) {
+        $extraArr = json_decode($casExtra, true);
+        if (is_array($extraArr) && !empty($extraArr)) {
+            $ids = implode(',', array_map('intval', $extraArr));
+            $db->query("UPDATE casilleros SET ocupado=1 WHERE id IN ($ids)");
+        }
+    }
+
+    // Obtener números de casilleros para mostrar en recibo
+    $casNums = [];
+    if ($cas) {
+        $r2 = $db->query("SELECT numero FROM casilleros WHERE id=$cas");
+        if ($r2 && $row = $r2->fetch_assoc()) $casNums[] = $row['numero'];
+    }
+    if ($casExtra) {
+        $extraArr = json_decode($casExtra, true);
+        if (is_array($extraArr) && !empty($extraArr)) {
+            $ids = implode(',', array_map('intval', $extraArr));
+            $r3 = $db->query("SELECT numero FROM casilleros WHERE id IN ($ids) ORDER BY numero");
+            while ($row = $r3->fetch_assoc()) $casNums[] = $row['numero'];
+        }
+    }
 
     $resp = ['ok'=>true,'vehiculo_id'=>$vid,'placa'=>$placa,'tipo'=>$tipo,'modalidad'=>$modal,
              'hora_entrada'=>$hora,'codigo_barras'=>$codigo,'tarifa_hora'=>$th,'tarifa_fraccion'=>$tf,
-             'casillero_id'=>$cas,'config'=>$cfg,'es_mensualidad'=>(bool)$mens];
+             'casillero_id'=>$cas,'casilleros_nums'=>$casNums,'config'=>$cfg,'es_mensualidad'=>(bool)$mens];
     if ($mens) $resp['alert_mens'] = "VEHÍCULO DE MENSUALIDAD — {$mens['nombre_cliente']} — Vence: {$mens['fecha_vencimiento']} — Estado: {$mens['estado']}";
     echo json_encode($resp);
     break;
@@ -93,6 +135,19 @@ case 'buscar':
     $convs = [];
     $r = $db->query("SELECT * FROM convenios WHERE activo=1 ORDER BY nombre");
     while ($row=$r->fetch_assoc()) $convs[]=$row;
+
+    // Agregar números de todos los casilleros asignados
+    $casNums = [];
+    if (!empty($v['cas_num'])) $casNums[] = $v['cas_num'];
+    if (!empty($v['casilleros_extra'])) {
+        $extraArr = json_decode($v['casilleros_extra'], true);
+        if (is_array($extraArr) && !empty($extraArr)) {
+            $ids = implode(',', array_map('intval', $extraArr));
+            $r2 = $db->query("SELECT numero FROM casilleros WHERE id IN ($ids) ORDER BY numero");
+            while ($r2row = $r2->fetch_assoc()) $casNums[] = $r2row['numero'];
+        }
+    }
+    $v['casilleros_nums'] = $casNums;
 
     echo json_encode(['ok'=>true,'vehiculo'=>$v,'minutos'=>$min,'calculo'=>$calculo,'convenios'=>$convs,'config'=>$cfg]);
     break;
@@ -162,12 +217,32 @@ case 'salida':
         break;
     }
 
+    // Liberar todos los casilleros asignados (primario + extras)
     if ($v['casillero_id']) $db->query("UPDATE casilleros SET ocupado=0 WHERE id={$v['casillero_id']}");
+    if (!empty($v['casilleros_extra'])) {
+        $extraArr = json_decode($v['casilleros_extra'], true);
+        if (is_array($extraArr) && !empty($extraArr)) {
+            $ids = implode(',', array_map('intval', $extraArr));
+            $db->query("UPDATE casilleros SET ocupado=0 WHERE id IN ($ids)");
+        }
+    }
+
+    // Obtener números de casilleros para el recibo de salida
+    $salCasNums = [];
+    if ($v['cas_num']) $salCasNums[] = $v['cas_num'];
+    if (!empty($v['casilleros_extra'])) {
+        $extraArr = json_decode($v['casilleros_extra'], true);
+        if (is_array($extraArr) && !empty($extraArr)) {
+            $ids = implode(',', array_map('intval', $extraArr));
+            $r2 = $db->query("SELECT numero FROM casilleros WHERE id IN ($ids) ORDER BY numero");
+            while ($row = $r2->fetch_assoc()) $salCasNums[] = $row['numero'];
+        }
+    }
 
     echo json_encode(['ok'=>true,'placa'=>$v['placa'],'tipo'=>$v['tipo'],'modalidad'=>$v['modalidad'],
         'es_mensualidad'=>(bool)$v['es_mensualidad'],'hora_entrada'=>$v['hora_entrada'],'hora_salida'=>$hsal,
         'minutos'=>$min,'calculo'=>$calculo,'descuento'=>$descuento,'total'=>$total,'metodo_pago'=>$metodo,
-        'casillero'=>$v['cas_num'],'codigo_barras'=>$v['codigo_barras'],'config'=>$cfg]);
+        'casillero'=>$v['cas_num'],'casilleros_nums'=>$salCasNums,'codigo_barras'=>$v['codigo_barras'],'config'=>$cfg]);
     break;
 
 // ---- ACTIVOS ----
@@ -177,6 +252,18 @@ case 'activos':
     while($row=$r->fetch_assoc()){
         $e=new DateTime($row['hora_entrada']); $d=$now->diff($e);
         $row['minutos']=($d->days*1440)+($d->h*60)+$d->i;
+        // Números de todos los casilleros asignados
+        $casNums = [];
+        if (!empty($row['cas_num'])) $casNums[] = $row['cas_num'];
+        if (!empty($row['casilleros_extra'])) {
+            $extraArr = json_decode($row['casilleros_extra'], true);
+            if (is_array($extraArr) && !empty($extraArr)) {
+                $ids = implode(',', array_map('intval', $extraArr));
+                $r2 = $db->query("SELECT numero FROM casilleros WHERE id IN ($ids) ORDER BY numero");
+                while ($r2row = $r2->fetch_assoc()) $casNums[] = $r2row['numero'];
+            }
+        }
+        $row['casilleros_nums'] = $casNums;
         $list[]=$row;
     }
     echo json_encode(['ok'=>true,'vehiculos'=>$list]);
@@ -219,6 +306,18 @@ case 'recibo':
     $st->execute(); $v=$st->get_result()->fetch_assoc();
     if(!$v){echo json_encode(['error'=>'No encontrado']); break;}
     $cfg=getCfg($db);
+    // Agregar números de casilleros al vehículo para mostrar en recibo
+    $casNums = [];
+    if (!empty($v['cas_num'])) $casNums[] = $v['cas_num'];
+    if (!empty($v['casilleros_extra'])) {
+        $extraArr = json_decode($v['casilleros_extra'], true);
+        if (is_array($extraArr) && !empty($extraArr)) {
+            $ids = implode(',', array_map('intval', $extraArr));
+            $r2 = $db->query("SELECT numero FROM casilleros WHERE id IN ($ids) ORDER BY numero");
+            while ($row = $r2->fetch_assoc()) $casNums[] = $row['numero'];
+        }
+    }
+    $v['casilleros_nums'] = $casNums;
     echo json_encode(['ok'=>true,'vehiculo'=>$v,'config'=>$cfg]);
     break;
 

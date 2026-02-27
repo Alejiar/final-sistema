@@ -4,9 +4,11 @@ auth();
 $i=inp(); $a=$_GET['action']??$i['action']??'';
 $db=getDB();
 
-// Auto-actualizar estados
-$db->query("UPDATE mensualidades SET estado='pendiente' WHERE fecha_vencimiento<=CURDATE() AND estado='activo'");
-$db->query("UPDATE mensualidades SET estado='vencido' WHERE fecha_vencimiento<DATE_SUB(CURDATE(),INTERVAL 5 DAY) AND estado='pendiente'");
+// Limpieza automática: elimina pagos > 7 días (~10% de peticiones)
+if (rand(1, 10) === 1) purgePagos($db);
+
+// Auto-actualizar estados de mensualidades
+actualizarMensualidades($db);
 
 switch($a){
 case 'listar':
@@ -48,9 +50,9 @@ case 'pagar':
     $m=$st->get_result()->fetch_assoc();
     if(!$m){echo json_encode(['error'=>'No encontrada']);break;}
 
-    // Renovar desde la fecha de vencimiento actual
-    $nuevo_venc=date('Y-m-d',strtotime('+1 month',strtotime($m['fecha_vencimiento'])));
-    $nuevo_inicio=date('Y-m-d');
+    // Renovar siempre desde la fecha de vencimiento actual para mantener el mismo día del mes
+    $nuevo_venc  = date('Y-m-d', strtotime('+1 month', strtotime($m['fecha_vencimiento'])));
+    $nuevo_inicio = date('Y-m-d');
     $st=$db->prepare("UPDATE mensualidades SET estado='activo',fecha_inicio=?,fecha_vencimiento=? WHERE id=?");
     $st->bind_param("ssi",$nuevo_inicio,$nuevo_venc,$id); $st->execute();
 
